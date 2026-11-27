@@ -1,0 +1,42 @@
+name: build
+on:
+  push:
+    paths: ['src.b64', '.github/workflows/build.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: unpack
+        run: |
+          mkdir p && base64 -d src.b64 | tar xJ -C p
+          python3 - <<'EOF'
+          import zlib, struct, os
+          def png(path):
+              def ch(t, d):
+                  return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+              raw = b''.join(b'\x00' + b'\xff\xd9\xe5\xff' * 8 for _ in range(8))
+              data = b'\x89PNG\r\n\x1a\n' + ch(b'IHDR', struct.pack('>IIBBBBB', 8, 8, 8, 6, 0, 0, 0)) + ch(b'IDAT', zlib.compress(raw)) + ch(b'IEND', b'')
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              open(path, 'wb').write(data)
+          r = 'p/app/src/main/res/'
+          for f in ['mipmap-xxxhdpi/ic_fg.png', 'mipmap-xxxhdpi/ic_launcher.png', 'drawable-xxhdpi/ic_stat.png']:
+              png(r + f)
+          EOF
+      - name: build
+        run: cd p && gradle --no-daemon assembleRelease
+      - name: publish apk to out branch
+        run: |
+          f=$(ls p/app/build/outputs/apk/release/*.apk | head -1)
+          mkdir /tmp/o && cp "$f" /tmp/o/app-unsigned.apk && sha256sum /tmp/o/app-unsigned.apk > /tmp/o/sha.txt
+          unzip -l /tmp/o/app-unsigned.apk > /tmp/o/list.txt
+          cd /tmp/o && git init -q && git checkout -q -b out && git add . \
+            && git -c user.name=bot -c user.email=bot@users.noreply.github.com commit -qm "apk ${GITHUB_SHA}" \
+            && git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" out
